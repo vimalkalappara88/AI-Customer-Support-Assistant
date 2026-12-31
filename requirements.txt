@@ -1,0 +1,8 @@
+
+streamlit==1.69.0
+chromadb==1.5.9
+sentence-transformers==6.3.0
+transformers==5.27.1
+torch
+pypdf
+sentencepiece
