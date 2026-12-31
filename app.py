@@ -101,9 +101,16 @@ def generate_answer(question, context, tokenizer, model):
     )
 
     prompt = f"""
-    Answer the question using only the context below.
+    You are a helpful customer support assistant.
+
+    Answer the customer's question using only the information
+    provided in the context.
+
+    Give a complete and clear answer in one or two sentences.
+    Do not answer with only yes or no.
+
     If the context does not contain the answer, say:
-    I couldn't find a policy that answers this question.
+    I couldn't find a policy that answers this question
 
     Context:
     {context_text}
