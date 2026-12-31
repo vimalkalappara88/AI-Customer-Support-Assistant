@@ -30,27 +30,23 @@ def load_models():
 
 # Create policy database
 @st.cache_resource
+@st.cache_resource
 def create_database(_embedding_model):
     client = chromadb.Client()
+
     collection = client.get_or_create_collection(
         name="customer_support_policies"
     )
 
-policies = [
-    "Refund policy: Customers receive their refund within 3 to 5 business days after the refund is processed.",
-
-    "Damaged product policy: If a customer receives a damaged product, they are eligible for a free replacement.",
-
-    "Return policy: Customers can return products within 30 days from the date of delivery.",
-
-    "Order cancellation policy: Customers can cancel their orders before the orders are shipped.",
-
-    "Customer support contact: Customers can contact support@example.com for assistance.",
-
-    "Delivery policy: Standard delivery takes 5 to 7 business days.",
-
-    "Refund payment method: Refunds are credited to the original payment method."
-]
+    policies = [
+        "Refund policy: Customers receive their refund within 3 to 5 business days after the refund is processed.",
+        "Damaged product policy: If a customer receives a damaged product, they are eligible for a free replacement.",
+        "Return policy: Customers can return products within 30 days from the date of delivery.",
+        "Order cancellation policy: Customers can cancel their orders before the orders are shipped.",
+        "Customer support contact: Customers can contact support@example.com for assistance.",
+        "Delivery policy: Standard delivery takes 5 to 7 business days.",
+        "Refund payment method: Refunds are credited to the original payment method."
+    ]
 
     embeddings = _embedding_model.encode(policies).tolist()
 
