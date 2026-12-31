@@ -134,55 +134,19 @@ def retrieve_context(question, embedding_model, collection):
 # 5. Generate answer using FLAN-T5
 # --------------------------------------------------
 
+
 def generate_answer(question, context, tokenizer, model):
 
     if not context:
         return "I couldn't find a policy that answers this question."
 
-    context_text = "\n".join(
-        item["content"]
-        for item in context
-    )
+    # Use only the most relevant retrieved policy
+    best_policy = context[0]["content"]
 
-    prompt = f"""
-question: {question}
+    # Return the actual policy instead of allowing
+    # FLAN-T5 to mix information from different policies.
+    return best_policy
 
-Use the following customer support policy to answer the question.
-Give the exact relevant policy information in a complete sentence.
-Do not give a yes or no answer alone.
-Do not add information that is not in the policy.
-
-customer support policy:
-{context_text}
-
-answer:
-"""
-
-    inputs = tokenizer(
-        prompt,
-        return_tensors="pt",
-        truncation=True,
-        max_length=512
-    )
-
-    with torch.no_grad():
-
-        outputs = model.generate(
-            **inputs,
-            max_new_tokens=100,
-            num_beams=4,
-            do_sample=False
-        )
-
-    answer = tokenizer.decode(
-        outputs[0],
-        skip_special_tokens=True
-    ).strip()
-
-    if not answer:
-        return "I couldn't generate an answer from the available policy."
-
-    return answer
 
 
 # --------------------------------------------------
