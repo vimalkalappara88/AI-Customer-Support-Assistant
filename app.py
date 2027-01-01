@@ -2,6 +2,7 @@ import streamlit as st
 import chromadb
 import torch
 import hashlib
+import re
 
 from io import BytesIO
 from pypdf import PdfReader
@@ -243,54 +244,67 @@ def generate_answer(
     model
 ):
 
-    context_text = "\n".join(
+    if not context:
+        return "I couldn't find a policy that answers this question."
+
+    # Combine retrieved PDF content
+    context_text = " ".join(
         item["content"] for item in context
     )
 
-    prompt = f"""
-    Read the customer support policy below.
-
-    POLICY:
-    {context_text}
-
-    CUSTOMER QUESTION:
-    {question}
-
-    INSTRUCTIONS:
-    1. Find the exact policy information relevant to the question.
-    2. Answer using the policy information.
-    3. Include important details such as numbers and time periods.
-    4. Never answer with only yes or no.
-    5. Do not invent information.
-    6. Write a complete sentence.
-
-    ANSWER:
-    """
-
-    inputs = tokenizer(
-        prompt,
-        return_tensors="pt",
-        truncation=True,
-        max_length=512
+    # Split the retrieved text into sentences
+    sentences = re.split(
+        r'(?<=[.!?])\s+',
+        context_text
     )
 
-    with torch.no_grad():
+    # Remove common words that do not help matching
+    stop_words = {
+        "what", "is", "the", "a", "an",
+        "how", "long", "can", "i", "do",
+        "you", "your", "does", "are",
+        "within", "of", "for", "to",
+        "and", "my", "me", "this"
+    }
 
-        outputs = model.generate(
-            **inputs,
-            max_new_tokens=120,
-            num_beams=5,
-            do_sample=False,
-            early_stopping=True
+    question_words = {
+        word.lower()
+        for word in re.findall(r"\w+", question)
+        if word.lower() not in stop_words
+    }
+
+    best_sentence = ""
+    best_score = 0
+
+    # Find the sentence matching the question
+    for sentence in sentences:
+
+        sentence_words = {
+            word.lower().rstrip("s")
+            for word in re.findall(r"\w+", sentence)
+        }
+
+        normalized_question = {
+            word.rstrip("s")
+            for word in question_words
+        }
+
+        score = len(
+            normalized_question.intersection(
+                sentence_words
+            )
         )
 
-    answer = tokenizer.decode(
-        outputs[0],
-        skip_special_tokens=True
-    ).strip()
+        if score > best_score:
+            best_score = score
+            best_sentence = sentence.strip()
 
-    return answer
+    if best_score == 0:
+        return (
+            "I couldn't find a policy that answers this question."
+        )
 
+    return best_sentence
 
 # --------------------------------------------------
 # 9. Initialize application
