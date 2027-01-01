@@ -248,23 +248,23 @@ def generate_answer(
     )
 
     prompt = f"""
-    You are a helpful customer support assistant.
+    Read the customer support policy below.
 
-    Answer the customer's question using only the
-    information provided in the context.
-
-    Give a complete and clear answer.
-    Do not answer with only yes or no.
-
-    If the context does not contain the answer, say:
-    I couldn't find a policy that answers this question.
-
-    Context:
+    POLICY:
     {context_text}
 
-    Question: {question}
+    CUSTOMER QUESTION:
+    {question}
 
-    Answer:
+    INSTRUCTIONS:
+    1. Find the exact policy information relevant to the question.
+    2. Answer using the policy information.
+    3. Include important details such as numbers and time periods.
+    4. Never answer with only yes or no.
+    5. Do not invent information.
+    6. Write a complete sentence.
+
+    ANSWER:
     """
 
     inputs = tokenizer(
@@ -278,9 +278,10 @@ def generate_answer(
 
         outputs = model.generate(
             **inputs,
-            max_new_tokens=100,
-            num_beams=4,
-            do_sample=False
+            max_new_tokens=120,
+            num_beams=5,
+            do_sample=False,
+            early_stopping=True
         )
 
     answer = tokenizer.decode(
