@@ -335,6 +335,11 @@ except Exception as error:
 # 10. PDF upload section
 # --------------------------------------------------
 
+
+# --------------------------------------------------
+# 10. PDF upload section
+# --------------------------------------------------
+
 st.subheader("📄 Upload customer support policies")
 
 uploaded_files = st.file_uploader(
@@ -343,16 +348,24 @@ uploaded_files = st.file_uploader(
     accept_multiple_files=True
 )
 
+# Track PDFs already processed in this session
+if "processed_pdf_hashes" not in st.session_state:
+    st.session_state.processed_pdf_hashes = set()
+
 if uploaded_files:
 
     for pdf_file in uploaded_files:
 
-        with st.spinner(
-            f"Processing {pdf_file.name}..."
-        ):
+        file_hash = hashlib.sha256(
+            pdf_file.getvalue()
+        ).hexdigest()
+
+        if file_hash in st.session_state.processed_pdf_hashes:
+            continue
+
+        with st.spinner(f"Processing {pdf_file.name}..."):
 
             try:
-
                 chunk_count, error_message = process_pdf(
                     pdf_file,
                     embedding_model,
@@ -363,19 +376,26 @@ if uploaded_files:
                     st.warning(
                         f"{pdf_file.name}: {error_message}"
                     )
-
                 else:
+                    st.session_state.processed_pdf_hashes.add(
+                        file_hash
+                    )
+
                     st.success(
                         f"{pdf_file.name}: "
                         f"{chunk_count} text chunks processed."
                     )
 
             except Exception as error:
-
                 st.error(
                     f"Error processing {pdf_file.name}: {error}"
                 )
 
+# Display database information
+st.caption(
+    f"Knowledge base contains "
+    f"{collection.count()} text chunks."
+)
 
 # --------------------------------------------------
 # 11. Display database information
