@@ -1,12 +1,16 @@
-
 import streamlit as st
 import chromadb
+import torch
+import hashlib
+
+from io import BytesIO
+from pypdf import PdfReader
 from sentence_transformers import SentenceTransformer
 from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
-import torch
+
 
 # --------------------------------------------------
-# 1. Streamlit configuration
+# 1. Streamlit page configuration
 # --------------------------------------------------
 
 st.set_page_config(
@@ -16,7 +20,11 @@ st.set_page_config(
 )
 
 st.title("🤖 AI Customer Support Assistant")
-st.write("Ask questions about our customer support policies.")
+st.write(
+    "Upload your customer support PDF documents "
+    "and ask questions about their contents."
+)
+
 
 # --------------------------------------------------
 # 2. Load AI models
@@ -37,68 +45,159 @@ def load_models():
         model_name
     )
 
-    model.eval()
-
     return embedding_model, tokenizer, model
 
 
 # --------------------------------------------------
-# 3. Create customer policy database
+# 3. Create ChromaDB collection
 # --------------------------------------------------
 
 @st.cache_resource
-def create_database(_embedding_model):
+def create_database():
 
     client = chromadb.Client()
 
     collection = client.get_or_create_collection(
-        name="customer_support_policies"
-    )
-
-    policies = [
-        "Refund policy: Customers receive their refund within 3 to 5 business days after the refund is processed.",
-
-        "Damaged product policy: If a customer receives a damaged product, they are eligible for a free replacement.",
-
-        "Return policy: Customers can return products within 30 days from the date of delivery.",
-
-        "Order cancellation policy: Customers can cancel their orders before the orders are shipped.",
-
-        "Customer support contact: Customers can contact support@example.com for assistance.",
-
-        "Delivery policy: Standard delivery takes 5 to 7 business days.",
-
-        "Refund payment method: Refunds are credited to the original payment method."
-    ]
-
-    embeddings = _embedding_model.encode(
-        policies
-    ).tolist()
-
-    collection.upsert(
-        ids=[
-            f"policy_{i}"
-            for i in range(len(policies))
-        ],
-        documents=policies,
-        embeddings=embeddings,
-        metadatas=[
-            {
-                "source": "customer_support_policy",
-                "page": 1
-            }
-            for _ in policies
-        ]
+        name="customer_support_pdf_policies"
     )
 
     return collection
 
 
 # --------------------------------------------------
-# 4. Retrieve relevant policies
+# 4. Extract text from PDF
 # --------------------------------------------------
 
-def retrieve_context(question, embedding_model, collection):
+def extract_text_from_pdf(pdf_file):
+
+    pdf_reader = PdfReader(
+        BytesIO(pdf_file.getvalue())
+    )
+
+    pages = []
+
+    for page_number, page in enumerate(
+        pdf_reader.pages,
+        start=1
+    ):
+
+        text = page.extract_text() or ""
+
+        if text.strip():
+            pages.append({
+                "page": page_number,
+                "content": text
+            })
+
+    return pages
+
+
+# --------------------------------------------------
+# 5. Split text into chunks
+# --------------------------------------------------
+
+def split_text_into_chunks(
+    text,
+    chunk_size=500,
+    overlap=100
+):
+
+    words = text.split()
+
+    chunks = []
+
+    start = 0
+
+    while start < len(words):
+
+        end = start + chunk_size
+
+        chunk = " ".join(words[start:end])
+
+        if chunk.strip():
+            chunks.append(chunk)
+
+        if end >= len(words):
+            break
+
+        start = end - overlap
+
+    return chunks
+
+
+# --------------------------------------------------
+# 6. Process and store uploaded PDF
+# --------------------------------------------------
+
+def process_pdf(
+    pdf_file,
+    embedding_model,
+    collection
+):
+
+    file_bytes = pdf_file.getvalue()
+
+    file_hash = hashlib.sha256(
+        file_bytes
+    ).hexdigest()[:16]
+
+    pages = extract_text_from_pdf(pdf_file)
+
+    if not pages:
+        return 0, "No readable text found in this PDF."
+
+    all_chunks = []
+    all_metadata = []
+    all_ids = []
+
+    for page in pages:
+
+        chunks = split_text_into_chunks(
+            page["content"]
+        )
+
+        for chunk_index, chunk in enumerate(chunks):
+
+            all_chunks.append(chunk)
+
+            all_metadata.append({
+                "source": pdf_file.name,
+                "page": page["page"]
+            })
+
+            all_ids.append(
+                f"{file_hash}_{page['page']}_{chunk_index}"
+            )
+
+    if not all_chunks:
+        return 0, "No text chunks could be created."
+
+    embeddings = embedding_model.encode(
+        all_chunks
+    ).tolist()
+
+    collection.upsert(
+        ids=all_ids,
+        documents=all_chunks,
+        embeddings=embeddings,
+        metadatas=all_metadata
+    )
+
+    return len(all_chunks), None
+
+
+# --------------------------------------------------
+# 7. Retrieve relevant PDF content
+# --------------------------------------------------
+
+def retrieve_context(
+    question,
+    embedding_model,
+    collection
+):
+
+    if collection.count() == 0:
+        return []
 
     query_embedding = embedding_model.encode(
         [question]
@@ -106,13 +205,16 @@ def retrieve_context(question, embedding_model, collection):
 
     results = collection.query(
         query_embeddings=query_embedding,
-        n_results=3
+        n_results=min(3, collection.count())
     )
 
-    if not results["documents"] or not results["documents"][0]:
+    if (
+        not results["documents"]
+        or not results["documents"][0]
+    ):
         return []
 
-    retrieved_context = []
+    context = []
 
     for document, distance, metadata in zip(
         results["documents"][0],
@@ -120,48 +222,88 @@ def retrieve_context(question, embedding_model, collection):
         results["metadatas"][0]
     ):
 
-        retrieved_context.append({
+        context.append({
             "content": document,
             "distance": distance,
             "source": metadata["source"],
             "page": metadata["page"]
         })
 
-    return retrieved_context
+    return context
 
 
 # --------------------------------------------------
-# 5. Generate answer using FLAN-T5
+# 8. Generate answer using FLAN-T5
 # --------------------------------------------------
 
+def generate_answer(
+    question,
+    context,
+    tokenizer,
+    model
+):
 
-def generate_answer(question, context, tokenizer, model):
+    context_text = "\n".join(
+        item["content"] for item in context
+    )
 
-    if not context:
-        return "I couldn't find a policy that answers this question."
+    prompt = f"""
+    You are a helpful customer support assistant.
 
-    # Use only the most relevant retrieved policy
-    best_policy = context[0]["content"]
+    Answer the customer's question using only the
+    information provided in the context.
 
-    # Return the actual policy instead of allowing
-    # FLAN-T5 to mix information from different policies.
-    return best_policy
+    Give a complete and clear answer.
+    Do not answer with only yes or no.
 
+    If the context does not contain the answer, say:
+    I couldn't find a policy that answers this question.
+
+    Context:
+    {context_text}
+
+    Question: {question}
+
+    Answer:
+    """
+
+    inputs = tokenizer(
+        prompt,
+        return_tensors="pt",
+        truncation=True,
+        max_length=512
+    )
+
+    with torch.no_grad():
+
+        outputs = model.generate(
+            **inputs,
+            max_new_tokens=100,
+            num_beams=4,
+            do_sample=False
+        )
+
+    answer = tokenizer.decode(
+        outputs[0],
+        skip_special_tokens=True
+    ).strip()
+
+    return answer
 
 
 # --------------------------------------------------
-# 6. Initialize application
+# 9. Initialize application
 # --------------------------------------------------
 
 try:
 
-    with st.spinner("Loading AI models and policies..."):
+    with st.spinner(
+        "Loading AI models and database..."
+    ):
 
         embedding_model, tokenizer, model = load_models()
 
-        collection = create_database(
-            embedding_model
-        )
+        collection = create_database()
 
     st.success("AI assistant is ready!")
 
@@ -175,15 +317,72 @@ except Exception as error:
 
 
 # --------------------------------------------------
-# 7. Chat interface
+# 10. PDF upload section
 # --------------------------------------------------
 
-if "messages" not in st.session_state:
+st.subheader("📄 Upload customer support policies")
 
+uploaded_files = st.file_uploader(
+    "Choose PDF documents",
+    type=["pdf"],
+    accept_multiple_files=True
+)
+
+if uploaded_files:
+
+    for pdf_file in uploaded_files:
+
+        with st.spinner(
+            f"Processing {pdf_file.name}..."
+        ):
+
+            try:
+
+                chunk_count, error_message = process_pdf(
+                    pdf_file,
+                    embedding_model,
+                    collection
+                )
+
+                if error_message:
+                    st.warning(
+                        f"{pdf_file.name}: {error_message}"
+                    )
+
+                else:
+                    st.success(
+                        f"{pdf_file.name}: "
+                        f"{chunk_count} text chunks processed."
+                    )
+
+            except Exception as error:
+
+                st.error(
+                    f"Error processing {pdf_file.name}: {error}"
+                )
+
+
+# --------------------------------------------------
+# 11. Display database information
+# --------------------------------------------------
+
+st.caption(
+    f"Knowledge base contains "
+    f"{collection.count()} text chunks."
+)
+
+
+# --------------------------------------------------
+# 12. Chat interface
+# --------------------------------------------------
+
+st.subheader("💬 Ask your question")
+
+if "messages" not in st.session_state:
     st.session_state.messages = []
 
 
-# Display previous conversations
+# Display previous messages
 
 for message in st.session_state.messages:
 
@@ -191,17 +390,20 @@ for message in st.session_state.messages:
 
         st.write(message["content"])
 
+        if message.get("sources"):
 
-# Get customer question
+            st.caption(
+                "Sources: " +
+                ", ".join(message["sources"])
+            )
+
+
+# Accept new question
 
 question = st.chat_input(
-    "Ask your question here..."
+    "Ask something about your uploaded policies..."
 )
 
-
-# --------------------------------------------------
-# 8. Process customer question
-# --------------------------------------------------
 
 if question:
 
@@ -211,13 +413,12 @@ if question:
     })
 
     with st.chat_message("user"):
-
         st.write(question)
 
     with st.chat_message("assistant"):
 
         with st.spinner(
-            "Searching policies and generating answer..."
+            "Searching documents and generating answer..."
         ):
 
             context = retrieve_context(
@@ -226,39 +427,19 @@ if question:
                 collection
             )
 
-            # Display retrieved policies for debugging
-
-            with st.expander("View retrieved policies"):
-
-                if context:
-
-                    for item in context:
-
-                        st.write(
-                            f"Policy: {item['content']}"
-                        )
-
-                        st.write(
-                            f"Distance: {item['distance']:.4f}"
-                        )
-
-                        st.write(
-                            f"Source: {item['source']}"
-                        )
-
-                        st.divider()
-
-                else:
-
-                    st.write("No policies were retrieved.")
-
             # Initial relevance filter.
-            # Distance threshold must be calibrated with test queries.
+            # This threshold should be calibrated
+            # using your own test questions.
 
-            if not context or context[0]["distance"] > 1.0:
+            if (
+                not context
+                or context[0]["distance"] > 1.0
+            ):
 
                 answer = (
-                    "I couldn't find a policy that answers this question."
+                    "I couldn't find a policy that "
+                    "answers this question. "
+                    "Please upload a relevant policy document."
                 )
 
                 sources = []
@@ -272,16 +453,45 @@ if question:
                     model
                 )
 
-                sources = list({
-                    item["source"]
+                sources = list(dict.fromkeys(
+                    item["source"] +
+                    " (page " +
+                    str(item["page"]) +
+                    ")"
                     for item in context
-                })
+                ))
 
-            # Display answer
+                # Display retrieved information
+
+                with st.expander(
+                    "View retrieved policies"
+                ):
+
+                    for item in context:
+
+                        st.write(
+                            "**Source:** " +
+                            item["source"]
+                        )
+
+                        st.write(
+                            "**Page:** " +
+                            str(item["page"])
+                        )
+
+                        st.write(
+                            "**Retrieved text:** " +
+                            item["content"]
+                        )
+
+                        st.write(
+                            "**Distance:** " +
+                            str(round(item["distance"], 4))
+                        )
+
+                        st.divider()
 
             st.write(answer)
-
-            # Display sources
 
             if sources:
 
@@ -289,9 +499,8 @@ if question:
                     "Sources: " + ", ".join(sources)
                 )
 
-    # Save conversation
-
     st.session_state.messages.append({
         "role": "assistant",
-        "content": answer
+        "content": answer,
+        "sources": sources
     })
