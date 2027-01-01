@@ -433,7 +433,7 @@ if question:
 
             if (
                 not context
-                or context[0]["distance"] > 1.0
+                or context[0]["distance"] > 1.5
             ):
 
                 answer = (
