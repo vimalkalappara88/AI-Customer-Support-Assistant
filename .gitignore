@@ -1,9 +1,8 @@
 __pycache__/
-*.py[cod]
+*.pyc
 .env
 .venv/
 venv/
-.streamlit/secrets.toml
-chroma_db/
-*.log
-.ipynb_checkpoints/
+data/chroma_db/
+data/uploads/
+.pytest_cache/
