@@ -1,34 +1,35 @@
+
 import streamlit as st
 import chromadb
-import torch
 import hashlib
-import re
+import io
+import torch
 
-from io import BytesIO
 from pypdf import PdfReader
 from sentence_transformers import SentenceTransformer
 from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
 
 
 # --------------------------------------------------
-# 1. Streamlit page configuration
+# 1. PAGE CONFIGURATION
 # --------------------------------------------------
 
 st.set_page_config(
-    page_title="AI Customer Support Assistant",
+    page_title="AI Document Assistant",
     page_icon="🤖",
     layout="centered"
 )
 
-st.title("🤖 AI Customer Support Assistant")
+st.title("🤖 AI Document Assistant")
+
 st.write(
-    "Upload your customer support PDF documents "
-    "and ask questions about their contents."
+    "Upload PDF documents and ask questions "
+    "about their contents."
 )
 
 
 # --------------------------------------------------
-# 2. Load AI models
+# 2. LOAD AI MODELS
 # --------------------------------------------------
 
 @st.cache_resource
@@ -46,45 +47,52 @@ def load_models():
         model_name
     )
 
+    model.eval()
+
     return embedding_model, tokenizer, model
 
 
 # --------------------------------------------------
-# 3. Create ChromaDB collection
+# 3. INITIALIZE CHROMADB
 # --------------------------------------------------
 
 @st.cache_resource
 def create_database():
 
-    client = chromadb.Client()
+    client = chromadb.PersistentClient(
+        path="./chroma_db"
+    )
 
     collection = client.get_or_create_collection(
-        name="customer_support_pdf_policies"
+        name="customer_support_documents"
     )
 
     return collection
 
 
 # --------------------------------------------------
-# 4. Extract text from PDF
+# 4. EXTRACT PDF TEXT PAGE BY PAGE
 # --------------------------------------------------
 
 def extract_text_from_pdf(pdf_file):
 
-    pdf_reader = PdfReader(
-        BytesIO(pdf_file.getvalue())
-    )
-
     pages = []
 
+    file_bytes = pdf_file.getvalue()
+
+    reader = PdfReader(io.BytesIO(file_bytes))
+
     for page_number, page in enumerate(
-        pdf_reader.pages,
+        reader.pages,
         start=1
     ):
 
         text = page.extract_text() or ""
 
+        text = " ".join(text.split())
+
         if text.strip():
+
             pages.append({
                 "page": page_number,
                 "content": text
@@ -94,40 +102,35 @@ def extract_text_from_pdf(pdf_file):
 
 
 # --------------------------------------------------
-# 5. Split text into chunks
+# 5. SPLIT TEXT INTO OVERLAPPING CHUNKS
 # --------------------------------------------------
 
 def split_text_into_chunks(
     text,
-    chunk_size=500,
-    overlap=100
+    chunk_size=1200,
+    overlap=200
 ):
-
-    words = text.split()
 
     chunks = []
 
     start = 0
 
-    while start < len(words):
+    while start < len(text):
 
         end = start + chunk_size
 
-        chunk = " ".join(words[start:end])
+        chunk = text[start:end].strip()
 
-        if chunk.strip():
+        if chunk:
             chunks.append(chunk)
 
-        if end >= len(words):
-            break
-
-        start = end - overlap
+        start += chunk_size - overlap
 
     return chunks
 
 
 # --------------------------------------------------
-# 6. Process and store uploaded PDF
+# 6. PROCESS PDF AND STORE IN CHROMADB
 # --------------------------------------------------
 
 def process_pdf(
@@ -143,13 +146,21 @@ def process_pdf(
         file_bytes
     ).hexdigest()[:16]
 
+    # Include category in ID to avoid collisions
+    # when the same file is uploaded in another category.
+
+    category_key = category.replace(" ", "_").lower()
+
     pages = extract_text_from_pdf(pdf_file)
 
     if not pages:
+
         return 0, "No readable text found in this PDF."
 
     all_chunks = []
+
     all_metadata = []
+
     all_ids = []
 
     for page in pages:
@@ -163,69 +174,103 @@ def process_pdf(
             all_chunks.append(chunk)
 
             all_metadata.append({
-            "source": pdf_file.name,
-            "page": page["page"],
-            "category": category
-    })
+                "source": pdf_file.name,
+                "page": page["page"],
+                "category": category_key
+            })
 
             all_ids.append(
-                f"{file_hash}_{page['page']}_{chunk_index}"
+                f"{file_hash}_{category_key}_"
+                f"{page['page']}_{chunk_index}"
             )
 
     if not all_chunks:
+
         return 0, "No text chunks could be created."
 
-    embeddings = embedding_model.encode(
-        all_chunks
-    ).tolist()
+    # Process embeddings in smaller batches.
 
-    collection.upsert(
-        ids=all_ids,
-        documents=all_chunks,
-        embeddings=embeddings,
-        metadatas=all_metadata
-    )
+    batch_size = 32
 
-    return len(all_chunks), None
+    database_batch_size = 100
 
+    total_chunks = len(all_chunks)
 
+    for start in range(
+        0,
+        total_chunks,
+        database_batch_size
+    ):
 
+        end = min(
+            start + database_batch_size,
+            total_chunks
+        )
 
+        batch_chunks = all_chunks[start:end]
 
+        batch_metadata = all_metadata[start:end]
+
+        batch_ids = all_ids[start:end]
+
+        embeddings = embedding_model.encode(
+            batch_chunks,
+            batch_size=batch_size,
+            show_progress_bar=False,
+            convert_to_numpy=True
+        ).tolist()
+
+        collection.upsert(
+            ids=batch_ids,
+            documents=batch_chunks,
+            embeddings=embeddings,
+            metadatas=batch_metadata
+        )
+
+    return total_chunks, None
 
 
 # --------------------------------------------------
-# 7. Retrieve relevant PDF content
+# 7. RETRIEVE RELEVANT DOCUMENT INFORMATION
 # --------------------------------------------------
 
 def retrieve_context(
     question,
     embedding_model,
     collection,
-    category=None
+    category=None,
+    top_k=5
 ):
-
-    if collection.count() == 0:
-        return []
 
     query_embedding = embedding_model.encode(
         [question]
     ).tolist()
 
-    query_arguments = {
+    total_records = collection.count()
+
+    if total_records == 0:
+        return []
+
+    search_arguments = {
         "query_embeddings": query_embedding,
-        "n_results": min(3, collection.count())
+        "n_results": min(top_k, total_records)
     }
 
-    # Search only within the requested category
     if category:
-        query_arguments["where"] = {
+
+        search_arguments["where"] = {
             "category": category
         }
 
-    results = collection.query(**query_arguments)
+    results = collection.query(
+        **search_arguments
+    )
 
-    if not results["documents"] or not results["documents"][0]:
+    if (
+        not results["documents"]
+        or not results["documents"][0]
+    ):
+
         return []
 
     context = []
@@ -239,17 +284,16 @@ def retrieve_context(
         context.append({
             "content": document,
             "distance": distance,
-            "source": metadata["source"],
-            "page": metadata["page"],
-            "category": metadata["category"]
+            "source": metadata.get("source", "Unknown"),
+            "page": metadata.get("page", "Unknown"),
+            "category": metadata.get("category", "other")
         })
 
     return context
 
 
-
 # --------------------------------------------------
-# 8. Generate answer using FLAN-T5
+# 8. GENERATE ANSWER USING FLAN-T5
 # --------------------------------------------------
 
 def generate_answer(
@@ -260,78 +304,78 @@ def generate_answer(
 ):
 
     if not context:
-        return "I couldn't find a policy that answers this question."
 
-    # Combine retrieved PDF content
-    context_text = " ".join(
+        return (
+            "I couldn't find relevant information "
+            "in the selected documents."
+        )
+
+    context_text = "\n".join(
         item["content"] for item in context
     )
 
-    # Split the retrieved text into sentences
-    sentences = re.split(
-        r'(?<=[.!?])\s+',
-        context_text
+    prompt = f"""
+You are a document question-answering assistant.
+
+Answer the user's question using only the supplied document context.
+
+Instructions:
+- Give a clear and informative answer.
+- Include all relevant details available in the context.
+- For CV questions, consider experience, skills, projects,
+  education and other relevant details when requested.
+- Do not invent information.
+- If the answer is not present in the context,
+  say that the information was not found.
+
+Document context:
+{context_text}
+
+Question:
+{question}
+
+Answer:
+"""
+
+    inputs = tokenizer(
+        prompt,
+        return_tensors="pt",
+        truncation=True,
+        max_length=512
     )
 
-    # Remove common words that do not help matching
-    stop_words = {
-        "what", "is", "the", "a", "an",
-        "how", "long", "can", "i", "do",
-        "you", "your", "does", "are",
-        "within", "of", "for", "to",
-        "and", "my", "me", "this"
-    }
+    with torch.no_grad():
 
-    question_words = {
-        word.lower()
-        for word in re.findall(r"\w+", question)
-        if word.lower() not in stop_words
-    }
-
-    best_sentence = ""
-    best_score = 0
-
-    # Find the sentence matching the question
-    for sentence in sentences:
-
-        sentence_words = {
-            word.lower().rstrip("s")
-            for word in re.findall(r"\w+", sentence)
-        }
-
-        normalized_question = {
-            word.rstrip("s")
-            for word in question_words
-        }
-
-        score = len(
-            normalized_question.intersection(
-                sentence_words
-            )
+        outputs = model.generate(
+            **inputs,
+            max_new_tokens=150,
+            num_beams=4,
+            do_sample=False
         )
 
-        if score > best_score:
-            best_score = score
-            best_sentence = sentence.strip()
+    answer = tokenizer.decode(
+        outputs[0],
+        skip_special_tokens=True
+    ).strip()
 
-    if best_score == 0:
-        return (
-            "I couldn't find a policy that answers this question."
-        )
+    return answer
 
-    return best_sentence
 
 # --------------------------------------------------
-# 9. Initialize application
+# 9. LOAD MODELS AND DATABASE
 # --------------------------------------------------
 
 try:
 
     with st.spinner(
-        "Loading AI models and database..."
+        "Loading AI models and document database..."
     ):
 
-        embedding_model, tokenizer, model = load_models()
+        (
+            embedding_model,
+            tokenizer,
+            model
+        ) = load_models()
 
         collection = create_database()
 
@@ -340,34 +384,30 @@ try:
 except Exception as error:
 
     st.error(
-        f"Could not initialize the AI assistant: {error}"
+        f"Could not initialize the application: {error}"
     )
 
     st.stop()
 
 
-
 # --------------------------------------------------
-# 10. PDF upload section
+# 10. DOCUMENT UPLOAD SECTION
 # --------------------------------------------------
 
-st.subheader("📄 Upload customer support policies")
+st.header("📄 Upload Documents")
 
-# User selects the category
+categories = [
+    "Customer Policy",
+    "Resume / CV",
+    "Technical Documentation",
+    "Other Documents"
+]
+
 upload_category = st.selectbox(
     "Select document category",
-    [
-        "Customer Policy",
-        "Resume / CV",
-        "Technical Documentation",
-        "Other Documents"
-    ]
+    categories,
+    key="upload_category"
 )
-
-# Convert category into a consistent database value
-category_value = upload_category.lower().replace(
-    " / ", "_"
-).replace(" ", "_")
 
 uploaded_files = st.file_uploader(
     "Choose PDF documents",
@@ -375,129 +415,109 @@ uploaded_files = st.file_uploader(
     accept_multiple_files=True
 )
 
-# Track processed PDFs and their categories
-if "processed_pdf_hashes" not in st.session_state:
-    st.session_state.processed_pdf_hashes = set()
+if st.button("Process uploaded documents"):
 
-if uploaded_files:
+    if not uploaded_files:
 
-    for pdf_file in uploaded_files:
+        st.warning("Please upload at least one PDF.")
 
-        file_hash = hashlib.sha256(
-            pdf_file.getvalue()
-        ).hexdigest()
+    else:
 
-        # Same file can be processed under a different category
-        processing_key = f"{file_hash}_{category_value}"
+        for pdf_file in uploaded_files:
 
-        if processing_key in st.session_state.processed_pdf_hashes:
-            continue
+            with st.spinner(
+                f"Processing {pdf_file.name}..."
+            ):
 
-        with st.spinner(f"Processing {pdf_file.name}..."):
+                try:
 
-            try:
-                chunk_count, error_message = process_pdf(
-                    pdf_file,
-                    embedding_model,
-                    collection,
-                    category_value
-                )
-
-                if error_message:
-                    st.warning(
-                        f"{pdf_file.name}: {error_message}"
-                    )
-                else:
-                    st.session_state.processed_pdf_hashes.add(
-                        processing_key
+                    chunks_processed, error = process_pdf(
+                        pdf_file,
+                        embedding_model,
+                        collection,
+                        upload_category
                     )
 
-                    st.success(
-                        f"{pdf_file.name}: "
-                        f"{chunk_count} chunks processed "
-                        f"under {upload_category}."
+                    if error:
+
+                        st.error(
+                            f"{pdf_file.name}: {error}"
+                        )
+
+                    else:
+
+                        st.success(
+                            f"{pdf_file.name}: "
+                            f"{chunks_processed} chunks processed."
+                        )
+
+                except Exception as error:
+
+                    st.error(
+                        f"Error processing {pdf_file.name}: {error}"
                     )
 
-            except Exception as error:
-                st.error(
-                    f"Error processing {pdf_file.name}: {error}"
-                )
-
-st.caption(
+st.info(
     f"Knowledge base contains {collection.count()} text chunks."
 )
 
 
 # --------------------------------------------------
-# 11. Display database information
+# 11. VERIFY STORED DOCUMENTS
 # --------------------------------------------------
 
-st.caption(
-    f"Knowledge base contains "
-    f"{collection.count()} text chunks."
-)
-# --------------------------------------------------
-# 11A. Verify uploaded document categories
-# --------------------------------------------------
-
-with st.expander("🔍 Verify stored document categories"):
+with st.expander(
+    "🔍 Verify stored document categories"
+):
 
     all_records = collection.get(
-        include=["documents", "metadatas"]
+        include=["metadatas"]
     )
 
-    if not all_records["documents"]:
+    if all_records["metadatas"]:
 
-        st.info("No documents have been uploaded yet.")
+        document_summary = {}
 
-    else:
+        for metadata in all_records["metadatas"]:
 
-        for metadata, document in zip(
-            all_records["metadatas"],
-            all_records["documents"]
-        ):
+            source = metadata.get("source", "Unknown")
 
-            st.write("**Source:**", metadata.get("source"))
+            category = metadata.get("category", "other")
 
-            st.write(
-                "**Category:**",
-                metadata.get("category")
+            key = (source, category)
+
+            document_summary[key] = (
+                document_summary.get(key, 0) + 1
             )
 
-            st.write(
-                "**Page:**",
-                metadata.get("page")
-            )
+        for (source, category), count in document_summary.items():
 
-            st.write(
-                "**Text preview:**",
-                document[:150]
-            )
+            st.write(f"**Source:** {source}")
+
+            st.write(f"**Category:** {category}")
+
+            st.write(f"**Chunks:** {count}")
 
             st.divider()
 
+    else:
+
+        st.write("No documents have been uploaded yet.")
+
 
 # --------------------------------------------------
-# 12. Chat interface
+# 12. CHAT INTERFACE
 # --------------------------------------------------
-
 
 st.subheader("💬 Ask your question")
 
 if "messages" not in st.session_state:
+
     st.session_state.messages = []
 
-# Display previous messages
-for message in st.session_state.messages:
-    with st.chat_message(message["role"]):
-        st.write(message["content"])
 
-        if message.get("sources"):
-            st.caption(
-                "Sources: " + ", ".join(message["sources"])
-            )
+# Select search category
 
-# Select document category
 chat_category = st.selectbox(
     "Search within document category",
     [
@@ -506,17 +526,41 @@ chat_category = st.selectbox(
         "Resume / CV",
         "Technical Documentation",
         "Other Documents"
-    ]
+    ],
+    key="chat_category"
 )
 
 if chat_category == "All Categories":
+
     selected_category = None
+
 else:
-    selected_category = chat_category.lower().replace(
-        " / ", "_"
-    ).replace(" ", "_")
+
+    selected_category = (
+        chat_category.lower()
+        .replace(" / ", "_")
+        .replace(" ", "_")
+    )
+
+
+# Display previous messages
+
+for message in st.session_state.messages:
+
+    with st.chat_message(message["role"]):
+
+        st.write(message["content"])
+
+        if message.get("sources"):
+
+            st.caption(
+                "Sources: " +
+                ", ".join(message["sources"])
+            )
+
 
 # Accept new question
+
 question = st.chat_input(
     "Ask something about your uploaded documents..."
 )
@@ -529,6 +573,7 @@ if question:
     })
 
     with st.chat_message("user"):
+
         st.write(question)
 
     with st.chat_message("assistant"):
@@ -541,20 +586,27 @@ if question:
                 question,
                 embedding_model,
                 collection,
-                category=selected_category
+                category=selected_category,
+                top_k=5
             )
+
+            # Initial relevance threshold.
+            # Tune using actual test questions.
 
             if (
                 not context
                 or context[0]["distance"] > 1.5
             ):
+
                 answer = (
                     "I couldn't find relevant information "
                     "in the selected documents."
                 )
+
                 sources = []
 
             else:
+
                 answer = generate_answer(
                     question,
                     context,
@@ -563,29 +615,52 @@ if question:
                 )
 
                 sources = list(dict.fromkeys(
-                    item["source"]
-                    + " (page "
-                    + str(item["page"])
-                    + ")"
+                    item["source"] +
+                    " (page " +
+                    str(item["page"]) +
+                    ")"
                     for item in context
                 ))
 
-                with st.expander("View retrieved documents"):
+                # Show retrieved information
+
+                with st.expander(
+                    "View retrieved documents"
+                ):
 
                     for item in context:
 
-                        st.write("**Source:** " + item["source"])
-                        st.write("**Page:** " + str(item["page"]))
-                        st.write("**Retrieved text:** " + item["content"])
                         st.write(
-                            "**Distance:** "
-                            + str(round(item["distance"], 4))
+                            "**Source:** " +
+                            item["source"]
                         )
+
+                        st.write(
+                            "**Category:** " +
+                            item["category"]
+                        )
+
+                        st.write(
+                            "**Page:** " +
+                            str(item["page"])
+                        )
+
+                        st.write(
+                            "**Retrieved text:** " +
+                            item["content"]
+                        )
+
+                        st.write(
+                            "**Distance:** " +
+                            str(round(item["distance"], 4))
+                        )
+
                         st.divider()
 
             st.write(answer)
 
             if sources:
+
                 st.caption(
                     "Sources: " + ", ".join(sources)
                 )
