@@ -11,7 +11,7 @@ def extract_pdf_pages(file_bytes: bytes):
 
     pages = []
 
-    with fitz.open(
+    with pymupdf.open(
         stream=file_bytes,
         filetype="pdf"
     ) as pdf:
@@ -36,7 +36,7 @@ def extract_pdf_pages(file_bytes: bytes):
 
 def get_pdf_page_count(file_bytes: bytes):
 
-    with fitz.open(
+    with pymupdf.open(
         stream=file_bytes,
         filetype="pdf"
     ) as pdf:
