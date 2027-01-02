@@ -190,18 +190,7 @@ def process_pdf(
 
 
 
-all_records = collection.get(
-    include=["documents", "metadatas"]
-)
 
-for metadata, document in zip(
-    all_records["metadatas"],
-    all_records["documents"]
-):
-    print("Source:", metadata.get("source"))
-    print("Category:", metadata.get("category"))
-    print("Text:", document[:150])
-    print("-------------------")
 
 
 
