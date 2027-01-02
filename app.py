@@ -162,9 +162,14 @@ def process_pdf(
             all_chunks.append(chunk)
 
             all_metadata.append({
-                "source": pdf_file.name,
-                "page": page["page"]
-            })
+            "source": pdf_file.name,
+            "page": page["page"],
+            "category": (
+            "customer_policy"
+            if "policy" in pdf_file.name.lower()
+            else "general"
+        )
+    })
 
             all_ids.append(
                 f"{file_hash}_{page['page']}_{chunk_index}"
@@ -187,6 +192,7 @@ def process_pdf(
     return len(all_chunks), None
 
 
+
 # --------------------------------------------------
 # 7. Retrieve relevant PDF content
 # --------------------------------------------------
@@ -194,7 +200,8 @@ def process_pdf(
 def retrieve_context(
     question,
     embedding_model,
-    collection
+    collection,
+    category=None
 ):
 
     if collection.count() == 0:
@@ -204,15 +211,20 @@ def retrieve_context(
         [question]
     ).tolist()
 
-    results = collection.query(
-        query_embeddings=query_embedding,
-        n_results=min(3, collection.count())
-    )
+    query_arguments = {
+        "query_embeddings": query_embedding,
+        "n_results": min(3, collection.count())
+    }
 
-    if (
-        not results["documents"]
-        or not results["documents"][0]
-    ):
+    # Search only within the requested category
+    if category:
+        query_arguments["where"] = {
+            "category": category
+        }
+
+    results = collection.query(**query_arguments)
+
+    if not results["documents"] or not results["documents"][0]:
         return []
 
     context = []
@@ -227,10 +239,12 @@ def retrieve_context(
             "content": document,
             "distance": distance,
             "source": metadata["source"],
-            "page": metadata["page"]
+            "page": metadata["page"],
+            "category": metadata["category"]
         })
 
     return context
+
 
 
 # --------------------------------------------------
@@ -457,10 +471,11 @@ if question:
         ):
 
             context = retrieve_context(
-                question,
-                embedding_model,
-                collection
-            )
+            question,
+            embedding_model,
+            collection,
+            category="customer_policy"
+        )
 
             # Initial relevance filter.
             # This threshold should be calibrated
