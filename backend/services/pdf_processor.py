@@ -1,5 +1,5 @@
 
-import fitz
+import pymupdf
 
 
 def extract_pdf_pages(file_bytes: bytes):
