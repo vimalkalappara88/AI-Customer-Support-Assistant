@@ -436,6 +436,45 @@ st.caption(
     f"Knowledge base contains "
     f"{collection.count()} text chunks."
 )
+# --------------------------------------------------
+# 11A. Verify uploaded document categories
+# --------------------------------------------------
+
+with st.expander("🔍 Verify stored document categories"):
+
+    all_records = collection.get(
+        include=["documents", "metadatas"]
+    )
+
+    if not all_records["documents"]:
+
+        st.info("No documents have been uploaded yet.")
+
+    else:
+
+        for metadata, document in zip(
+            all_records["metadatas"],
+            all_records["documents"]
+        ):
+
+            st.write("**Source:**", metadata.get("source"))
+
+            st.write(
+                "**Category:**",
+                metadata.get("category")
+            )
+
+            st.write(
+                "**Page:**",
+                metadata.get("page")
+            )
+
+            st.write(
+                "**Text preview:**",
+                document[:150]
+            )
+
+            st.divider()
 
 
 # --------------------------------------------------
