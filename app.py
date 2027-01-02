@@ -607,14 +607,26 @@ if question:
                 category=selected_category,
                 top_k=5
             )
+            with st.expander("Debug: Retrieved CV information"):
+
+                if context:
+
+                    for item in context:
+
+                        st.write("Source:", item["source"])
+                        st.write("Page:", item["page"])
+                        st.write("Distance:", round(item["distance"], 4))
+                        st.write("Retrieved text:", item["content"])
+                        st.divider()
+
+                else:
+
+                    st.warning("No matching document chunks retrieved.")
 
             # Initial relevance threshold.
             # Tune using actual test questions.
 
-            if (
-                not context
-                or context[0]["distance"] > 1.5
-            ):
+            if not context:
 
                 answer = (
                     "I couldn't find relevant information "
