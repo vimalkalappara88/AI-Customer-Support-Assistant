@@ -239,7 +239,7 @@ def retrieve_context(
     embedding_model,
     collection,
     category=None,
-    top_k=5
+    top_k=15
 ):
 
     query_embedding = embedding_model.encode(
