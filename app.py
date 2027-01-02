@@ -325,29 +325,28 @@ def generate_answer(
 ):
 
     if not context:
+        return "I couldn't find relevant information in the uploaded documents."
 
-        return (
-            "I couldn't find relevant information "
-            "in the selected documents."
-        )
-
-    context_text = "\n".join(
+    context_text = "\n\n".join(
         item["content"] for item in context
     )
 
     prompt = f"""
-You are a document question-answering assistant.
+You are an accurate document assistant.
 
-Answer the user's question using only the supplied document context.
+Answer the user's question using only the
+information provided in the document context.
 
 Instructions:
-- Give a clear and informative answer.
-- Include all relevant details available in the context.
-- For CV questions, consider experience, skills, projects,
-  education and other relevant details when requested.
-- Do not invent information.
-- If the answer is not present in the context,
-  say that the information was not found.
+1. Read the entire context carefully.
+2. Identify all information relevant to the question.
+3. For experience questions, look for phrases such as
+   "years of experience" in the profile summary.
+4. For project questions, include project names,
+   descriptions and technologies when available.
+5. Do not invent information.
+6. Give a complete and clear answer.
+7. If the information is unavailable, say so.
 
 Document context:
 {context_text}
@@ -365,14 +364,12 @@ Answer:
         max_length=512
     )
 
-    with torch.no_grad():
-
-        outputs = model.generate(
-            **inputs,
-            max_new_tokens=150,
-            num_beams=4,
-            do_sample=False
-        )
+    outputs = model.generate(
+        **inputs,
+        max_new_tokens=150,
+        num_beams=4,
+        do_sample=False
+    )
 
     answer = tokenizer.decode(
         outputs[0],
@@ -626,7 +623,10 @@ if question:
             # Initial relevance threshold.
             # Tune using actual test questions.
 
-            if not context:
+            if (
+                not context
+                or context[0]["distance"] > 2
+            ):
 
                 answer = (
                     "I couldn't find relevant information "
