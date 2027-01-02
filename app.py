@@ -133,7 +133,8 @@ def split_text_into_chunks(
 def process_pdf(
     pdf_file,
     embedding_model,
-    collection
+    collection,
+    category
 ):
 
     file_bytes = pdf_file.getvalue()
@@ -164,11 +165,7 @@ def process_pdf(
             all_metadata.append({
             "source": pdf_file.name,
             "page": page["page"],
-            "category": (
-            "customer_policy"
-            if "policy" in pdf_file.name.lower()
-            else "general"
-        )
+            "category": category
     })
 
             all_ids.append(
@@ -345,10 +342,6 @@ except Exception as error:
     st.stop()
 
 
-# --------------------------------------------------
-# 10. PDF upload section
-# --------------------------------------------------
-
 
 # --------------------------------------------------
 # 10. PDF upload section
@@ -356,13 +349,29 @@ except Exception as error:
 
 st.subheader("📄 Upload customer support policies")
 
+# User selects the category
+upload_category = st.selectbox(
+    "Select document category",
+    [
+        "Customer Policy",
+        "Resume / CV",
+        "Technical Documentation",
+        "Other Documents"
+    ]
+)
+
+# Convert category into a consistent database value
+category_value = upload_category.lower().replace(
+    " / ", "_"
+).replace(" ", "_")
+
 uploaded_files = st.file_uploader(
     "Choose PDF documents",
     type=["pdf"],
     accept_multiple_files=True
 )
 
-# Track PDFs already processed in this session
+# Track processed PDFs and their categories
 if "processed_pdf_hashes" not in st.session_state:
     st.session_state.processed_pdf_hashes = set()
 
@@ -374,7 +383,10 @@ if uploaded_files:
             pdf_file.getvalue()
         ).hexdigest()
 
-        if file_hash in st.session_state.processed_pdf_hashes:
+        # Same file can be processed under a different category
+        processing_key = f"{file_hash}_{category_value}"
+
+        if processing_key in st.session_state.processed_pdf_hashes:
             continue
 
         with st.spinner(f"Processing {pdf_file.name}..."):
@@ -383,7 +395,8 @@ if uploaded_files:
                 chunk_count, error_message = process_pdf(
                     pdf_file,
                     embedding_model,
-                    collection
+                    collection,
+                    category_value
                 )
 
                 if error_message:
@@ -392,12 +405,13 @@ if uploaded_files:
                     )
                 else:
                     st.session_state.processed_pdf_hashes.add(
-                        file_hash
+                        processing_key
                     )
 
                     st.success(
                         f"{pdf_file.name}: "
-                        f"{chunk_count} text chunks processed."
+                        f"{chunk_count} chunks processed "
+                        f"under {upload_category}."
                     )
 
             except Exception as error:
@@ -405,11 +419,10 @@ if uploaded_files:
                     f"Error processing {pdf_file.name}: {error}"
                 )
 
-# Display database information
 st.caption(
-    f"Knowledge base contains "
-    f"{collection.count()} text chunks."
+    f"Knowledge base contains {collection.count()} text chunks."
 )
+
 
 # --------------------------------------------------
 # 11. Display database information
@@ -425,34 +438,45 @@ st.caption(
 # 12. Chat interface
 # --------------------------------------------------
 
+
 st.subheader("💬 Ask your question")
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
-
 # Display previous messages
-
 for message in st.session_state.messages:
-
     with st.chat_message(message["role"]):
-
         st.write(message["content"])
 
         if message.get("sources"):
-
             st.caption(
-                "Sources: " +
-                ", ".join(message["sources"])
+                "Sources: " + ", ".join(message["sources"])
             )
 
-
-# Accept new question
-
-question = st.chat_input(
-    "Ask something about your uploaded policies..."
+# Select document category
+chat_category = st.selectbox(
+    "Search within document category",
+    [
+        "All Categories",
+        "Customer Policy",
+        "Resume / CV",
+        "Technical Documentation",
+        "Other Documents"
+    ]
 )
 
+if chat_category == "All Categories":
+    selected_category = None
+else:
+    selected_category = chat_category.lower().replace(
+        " / ", "_"
+    ).replace(" ", "_")
+
+# Accept new question
+question = st.chat_input(
+    "Ask something about your uploaded documents..."
+)
 
 if question:
 
@@ -471,31 +495,23 @@ if question:
         ):
 
             context = retrieve_context(
-            question,
-            embedding_model,
-            collection,
-            category="customer_policy"
-        )
-
-            # Initial relevance filter.
-            # This threshold should be calibrated
-            # using your own test questions.
+                question,
+                embedding_model,
+                collection,
+                category=selected_category
+            )
 
             if (
                 not context
                 or context[0]["distance"] > 1.5
             ):
-
                 answer = (
-                    "I couldn't find a policy that "
-                    "answers this question. "
-                    "Please upload a relevant policy document."
+                    "I couldn't find relevant information "
+                    "in the selected documents."
                 )
-
                 sources = []
 
             else:
-
                 answer = generate_answer(
                     question,
                     context,
@@ -504,47 +520,29 @@ if question:
                 )
 
                 sources = list(dict.fromkeys(
-                    item["source"] +
-                    " (page " +
-                    str(item["page"]) +
-                    ")"
+                    item["source"]
+                    + " (page "
+                    + str(item["page"])
+                    + ")"
                     for item in context
                 ))
 
-                # Display retrieved information
-
-                with st.expander(
-                    "View retrieved policies"
-                ):
+                with st.expander("View retrieved documents"):
 
                     for item in context:
 
+                        st.write("**Source:** " + item["source"])
+                        st.write("**Page:** " + str(item["page"]))
+                        st.write("**Retrieved text:** " + item["content"])
                         st.write(
-                            "**Source:** " +
-                            item["source"]
+                            "**Distance:** "
+                            + str(round(item["distance"], 4))
                         )
-
-                        st.write(
-                            "**Page:** " +
-                            str(item["page"])
-                        )
-
-                        st.write(
-                            "**Retrieved text:** " +
-                            item["content"]
-                        )
-
-                        st.write(
-                            "**Distance:** " +
-                            str(round(item["distance"], 4))
-                        )
-
                         st.divider()
 
             st.write(answer)
 
             if sources:
-
                 st.caption(
                     "Sources: " + ", ".join(sources)
                 )
