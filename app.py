@@ -4,6 +4,7 @@ import chromadb
 import hashlib
 import io
 import torch
+import re
 
 from pypdf import PdfReader
 from sentence_transformers import SentenceTransformer
