@@ -339,6 +339,28 @@ def generate_answer(
     context_text = "\n\n".join(
         item["content"] for item in context
     )
+    # Direct extraction for experience questions
+    question_lower = question.lower()
+
+    if any(keyword in question_lower for keyword in [
+        "experience",
+        "years of experience",
+        "how long"
+    ]):
+
+        match = re.search(
+            r'(\d+\+?\s+years?\s+of\s+experience)',
+            context_text,
+            re.IGNORECASE
+        )
+
+        if match:
+            return (
+                "According to the uploaded CV, "
+                "the developer has "
+                + match.group(1)
+                + "."
+            )
 
     prompt = f"""
 You are an accurate document assistant.
