@@ -69,7 +69,22 @@ def create_database():
 
     return collection
 
+# --------------------------------------------------
+# DOCUMENT CATEGORY NORMALIZATION
+# --------------------------------------------------
 
+def normalize_category(category):
+
+    category = category.lower()
+
+    category = category.replace("/", "_")
+
+    category = category.replace(" ", "_")
+
+    while "__" in category:
+        category = category.replace("__", "_")
+
+    return category.strip("_")
 # --------------------------------------------------
 # 4. EXTRACT PDF TEXT PAGE BY PAGE
 # --------------------------------------------------
@@ -149,7 +164,7 @@ def process_pdf(
     # Include category in ID to avoid collisions
     # when the same file is uploaded in another category.
 
-    category_key = category.replace(" ", "_").lower()
+    category_key = normalize_category(category)
 
     pages = extract_text_from_pdf(pdf_file)
 
@@ -187,6 +202,12 @@ def process_pdf(
     if not all_chunks:
 
         return 0, "No text chunks could be created."
+    # Remove older chunks for this file before reprocessing.
+    collection.delete(
+        where={
+            "source": pdf_file.name
+        }
+    )
 
     # Process embeddings in smaller batches.
 
@@ -529,17 +550,14 @@ chat_category = st.selectbox(
     ],
     key="chat_category"
 )
-
 if chat_category == "All Categories":
 
     selected_category = None
 
 else:
 
-    selected_category = (
-        chat_category.lower()
-        .replace(" / ", "_")
-        .replace(" ", "_")
+    selected_category = normalize_category(
+        chat_category
     )
 
 
