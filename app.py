@@ -255,60 +255,69 @@ def process_pdf(
 # 7. RETRIEVE RELEVANT DOCUMENT INFORMATION
 # --------------------------------------------------
 
+
 def retrieve_context(
     question,
     embedding_model,
     collection,
     category=None,
-    top_k=15
+    top_k=8
 ):
-
     query_embedding = embedding_model.encode(
         [question]
     ).tolist()
 
-    total_records = collection.count()
-
-    if total_records == 0:
-        return []
-
-    search_arguments = {
-        "query_embeddings": query_embedding,
-        "n_results": min(top_k, total_records)
-    }
+    where_filter = None
 
     if category:
-
-        search_arguments["where"] = {
+        where_filter = {
             "category": category
         }
 
     results = collection.query(
-        **search_arguments
+        query_embeddings=query_embedding,
+        n_results=top_k,
+        where=where_filter,
+        include=[
+            "documents",
+            "metadatas",
+            "distances"
+        ]
     )
-
-    if (
-        not results["documents"]
-        or not results["documents"][0]
-    ):
-
-        return []
 
     context = []
 
-    for document, distance, metadata in zip(
-        results["documents"][0],
-        results["distances"][0],
-        results["metadatas"][0]
-    ):
+    if not results["documents"]:
+        return context
 
+    for document, metadata, distance in zip(
+        results["documents"][0],
+        results["metadatas"][0],
+        results["distances"][0]
+    ):
         context.append({
             "content": document,
-            "distance": distance,
             "source": metadata.get("source", "Unknown"),
-            "page": metadata.get("page", "Unknown"),
-            "category": metadata.get("category", "other")
+            "page": metadata.get("page", 0),
+            "category": metadata.get("category", "other"),
+            "distance": float(distance)
         })
+
+    # Prioritise profile summary for experience questions
+    question_lower = question.lower()
+
+    if any(word in question_lower for word in [
+        "experience",
+        "years",
+        "how long"
+    ]):
+        context.sort(
+            key=lambda item: (
+                0 if "profile summary" in
+                item["content"].lower() else 1,
+                item["distance"]
+            )
+        )
 
     return context
 
@@ -625,7 +634,7 @@ if question:
 
             if (
                 not context
-                or context[0]["distance"] > 2
+                or context[0]["distance"] > 1.8
             ):
 
                 answer = (
